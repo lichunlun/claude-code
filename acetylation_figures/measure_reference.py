@@ -432,6 +432,13 @@ def measure(ref_path, overlay_path=None):
                     # accept only if the region is separable (does not leak far past the eye window)
                     if all(abs(cand[i] - px[i]) <= 9 for i in range(4)):
                         px, src = cand, "scan"
+            # fill colour = median of the shape interior, ink (text / cross) excluded
+            bx0, by0, bx1, by1 = px
+            mx, my = (bx1 - bx0) * 0.22, (by1 - by0) * 0.22
+            reg = a[int(by0 + my):int(by1 - my) + 1, int(bx0 + mx):int(bx1 - mx) + 1].reshape(-1, 3)
+            keep = reg[(reg @ np.array([0.299, 0.587, 0.114])) > 115]
+            if len(keep) > 8 and e["type"] not in ("rect",) or e.get("seed"):
+                sampled = hexc(np.median(keep if len(keep) > 8 else reg, axis=0))
             if e.get("fill"):
                 r["fill"] = e["fill"] + " (brief" + (f"; ref {sampled})" if sampled else ")")
             elif sampled:
@@ -456,6 +463,76 @@ def measure(ref_path, overlay_path=None):
                 d.rectangle([p[0], p[1], p[2] - 1, p[3] - 1], outline=col, width=2)
         ov.save(overlay_path)
     return rows, native
+
+
+# ------------------------------------------------------------ outlines
+# Shapes with no preset equivalent are traced: flood-fill the shape's colour
+# from a seed, then walk rays from the centroid and keep the outermost hit.
+# The build turns these few outline points into a closed Bezier freeform.
+TRACE = {  # id: (seed, window, colour tolerance, number of outline points)
+}
+HAND = {  # outline points read off the 2x gridded zoom (shape touches a line, so tracing leaks)
+    "A485": [(651, 288), (661, 285), (675, 295), (687, 311), (688, 327), (678, 337), (665, 335), (655, 321),
+             (648, 303)],
+}
+SYNTH = {  # id: outline of the union of measured ellipses (overlap hidden by the cross in the reference)
+    "CBP_cloud": ([(115, 377, 270, 460), (84, 412, 142, 472)], 20),
+    # dark end of p300 = knob circle + the part of the body ellipse left of x = 478 (5th value = clip)
+    "p300_dark": ([(416, 411, 474, 471), (455, 380, 602, 460, 478)], 20),
+}
+
+
+def _ray_outline(mask, x0, y0, n):
+    ys, xs = np.where(mask)
+    cx, cy = xs.mean(), ys.mean()
+    h, w = mask.shape
+    pts = []
+    for k in range(n):
+        ang = 2 * np.pi * k / n
+        dx, dy = np.cos(ang), np.sin(ang)
+        best = 0.0
+        for rr in np.arange(0, max(h, w), 0.5):
+            x, y = int(round(cx + dx * rr)), int(round(cy + dy * rr))
+            if 0 <= x < w and 0 <= y < h:
+                if mask[y, x]:
+                    best = rr
+            else:
+                break
+        pts.append([round(float(x0 + cx + dx * best), 1), round(float(y0 + cy + dy * best), 1)])
+    return pts
+
+
+def trace_outlines(ref_path, json_path="figure1_outlines.json"):
+    import json
+
+    im = Image.open(ref_path).convert("RGB").resize((REF_W, REF_H), Image.LANCZOS)
+    a = np.asarray(im).astype(int)
+    out = {}
+    for name, ((sx, sy), (x0, y0, x1, y1), tol, n) in TRACE.items():
+        c = np.median(a[sy - 2:sy + 3, sx - 2:sx + 3].reshape(-1, 3), axis=0)
+        mask = np.abs(a[y0:y1, x0:x1] - c).sum(axis=2) < tol
+        mi = Image.fromarray((mask * 255).astype("uint8")).filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(5))
+        ImageDraw.floodfill(mi, (sx - x0, sy - y0), 128)
+        out[name] = _ray_outline(np.asarray(mi) == 128, x0, y0, n)
+    for name, (ells, n) in SYNTH.items():
+        x0 = min(e[0] for e in ells) - 2
+        y0 = min(e[1] for e in ells) - 2
+        mi = Image.new("L", (max(e[4] if len(e) == 5 else e[2] for e in ells) - x0 + 4,
+                             max(e[3] for e in ells) - y0 + 4), 0)
+        d = ImageDraw.Draw(mi)
+        for e in ells:
+            if len(e) == 5:  # ellipse clipped at x < e[4]
+                part = Image.new("L", mi.size, 0)
+                ImageDraw.Draw(part).ellipse([e[0] - x0, e[1] - y0, e[2] - x0, e[3] - y0], fill=255)
+                part.paste(0, (e[4] - x0, 0, mi.size[0], mi.size[1]))
+                mi.paste(255, (0, 0), part)
+            else:
+                d.ellipse([e[0] - x0, e[1] - y0, e[2] - x0, e[3] - y0], fill=255)
+        out[name] = _ray_outline(np.asarray(mi) > 0, x0, y0, n)
+    out.update({k: [list(p) for p in v] for k, v in HAND.items()})
+    with open(json_path, "w") as fh:
+        json.dump(out, fh, indent=1)
+    return out
 
 
 def write(rows, native, csv_path="figure1_geometry.csv", md_path="figure1_geometry.md"):
@@ -499,5 +576,6 @@ def write(rows, native, csv_path="figure1_geometry.csv", md_path="figure1_geomet
 if __name__ == "__main__":
     rows, native = measure(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
     write(rows, native)
+    print("traced outlines:", ", ".join(trace_outlines(sys.argv[1])))
     n = len(rows)
     print(f"{n} elements; scan {sum(r['src'] == 'scan' for r in rows)}, eye {sum(r['src'] == 'eye' for r in rows)}")

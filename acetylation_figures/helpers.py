@@ -94,6 +94,20 @@ def _pil_font(bold: bool, italic: bool):
     return _font_cache[key]
 
 
+def set_font(name: str):
+    """Switch the typeface used for all text (and for text measurement).
+    'Calibri' is measured with the metric-compatible Carlito."""
+    global FONT
+    FONT = name
+    _font_cache.clear()
+    if name.lower() == "calibri":
+        for key, style in (((False, False), "Regular"), ((True, False), "Bold"), ((False, True), "Italic"),
+                           ((True, True), "BoldItalic")):
+            _FONT_FILES[key] = [f"/usr/share/fonts/truetype/crosextra/Carlito-{style}.ttf", f"Carlito-{style}.ttf",
+                                {"Regular": "calibri.ttf", "Bold": "calibrib.ttf", "Italic": "calibrii.ttf",
+                                 "BoldItalic": "calibriz.ttf"}[style]]
+
+
 def text_width(text: str, size: float, bold=False, italic=False) -> float:
     """Width of a single line of text, in inches."""
     font = _pil_font(bold, italic)
@@ -397,6 +411,9 @@ def _resolve(cv, end):
     if isinstance(a, (int, float)):
         return float(a), float(b), None, None, None
     kind = cv.kind[a.shape_id]
+    if kind == "free":  # freeform with its own 4 connection sites (t, l, b, r)
+        x, y = a.sites[b]
+        return x, y, a, "tlbr".index(b), kind
     x, y = site_xy(a, b)
     return x, y, a, _SITE_IDX[kind][b], kind
 
@@ -433,7 +450,7 @@ def _place_connector(conn, prst, first, bx, by, ex, ey):
 
 
 def add_arrow(cv, src, dst, *, kind="straight", head="end", color=DARK, lw=1.25,
-              dash=None, adj=None, name=None):
+              dash=None, adj=None, name=None, head_size="med"):
     """Connector from *src* to *dst*.
 
     src / dst are either ``(shape, side)`` - the connector is then glued to
@@ -477,9 +494,9 @@ def add_arrow(cv, src, dst, *, kind="straight", head="end", color=DARK, lw=1.25,
         conn.line.dash_style = _DASH[dash]
     ln = conn._element.spPr.find(qn("a:ln"))
     if head in ("begin", "both"):
-        etree.SubElement(ln, qn("a:headEnd"), type="triangle", w="med", len="med")
+        etree.SubElement(ln, qn("a:headEnd"), type="triangle", w=head_size, len=head_size)
     if head in ("end", "both"):
-        etree.SubElement(ln, qn("a:tailEnd"), type="triangle", w="med", len="med")
+        etree.SubElement(ln, qn("a:tailEnd"), type="triangle", w=head_size, len=head_size)
     cv.reg(conn, "conn", name or ("Arrow" if head else "Line"))
     return conn
 
